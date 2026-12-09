@@ -1,0 +1,9 @@
+[package]
+name = "aruan-sound"
+version = "0.1.0"
+edition = "2024"
+description = "Yamaha YM2151 (OPM) and OKI MSM6295 ADPCM sound chips, written from public datasheets"
+license = "MIT"
+
+[dependencies]
+aruan-snap = { path = "../snap" }

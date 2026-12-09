@@ -1,0 +1,13 @@
+[package]
+name = "aruan-z80"
+version = "0.1.0"
+edition = "2024"
+description = "Zilog Z80 interpreter, written from the Z80 CPU User Manual"
+license = "MIT"
+
+[dependencies]
+aruan-snap = { path = "../../snap" }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -1,0 +1,35 @@
+[package]
+name = "aruancpsx"
+version = "0.1.0"
+edition = "2024"
+description = "Capcom CPS-1/CPS-2/CPS-3 arcade emulator core — standalone library, written from public hardware documentation"
+license = "MIT"
+
+[workspace]
+members = ["cpu/m68k", "cpu/z80", "cpu/sh2", "sound", "snap"]
+
+[dependencies]
+aruan-m68k = { path = "cpu/m68k", optional = true }
+aruan-z80 = { path = "cpu/z80", optional = true }
+aruan-sh2 = { path = "cpu/sh2", optional = true }
+aruan-sound = { path = "sound", optional = true }
+aruan-snap = { path = "snap", optional = true }
+zip = { version = "9.0.2", default-features = false, features = ["deflate"] }
+crc32fast = "1"
+
+[features]
+default = ["machine"]
+# The emulated boards (CPU + sound cores). Without it only the ROM
+# loader builds — handy while a core crate is mid-change.
+machine = ["dep:aruan-m68k", "dep:aruan-z80", "dep:aruan-sh2", "dep:aruan-sound", "dep:aruan-snap"]
+
+[dev-dependencies]
+png = "0.17"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Game-boot tests run millions of instructions.
+[profile.test]
+opt-level = 3

@@ -1,0 +1,9 @@
+[package]
+name = "aruan-sh2"
+version = "0.1.0"
+edition = "2024"
+description = "Hitachi SH-2 (SH7604) interpreter, written from the SH-1/SH-2 programming manual"
+license = "MIT"
+
+[dependencies]
+aruan-snap = { path = "../../snap" }
