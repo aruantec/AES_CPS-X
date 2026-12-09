@@ -295,9 +295,12 @@ fn draw_band(b: &Bus3, f: &mut Frame, n: usize, y: i32, h: i32) {
     }
 }
 
-/// The text layer's 32 palettes of 16 colours (colour 0x1FE00 on: the
-/// 512 colours the games' boot DMA loads there).
-pub const TEXT_PAL: usize = 0x1FE0;
+/// The text layer's first 16-colour palette: bank register 0x05050024
+/// × 512 colours (3rd Strike sets 0xFF — colour 0x1FE00, where its boot
+/// DMA loads them; JoJo's Venture 0xBF).
+pub fn text_pal(b: &Bus3) -> usize {
+    usize::from(b.ssregs[0x25]) * 32
+}
 
 /// The text layer's first visible line: (scroll register 0x05050020 +
 /// 0x18) mod 512 — attract screens set 0xFEE8 (line 256: their credit
@@ -311,11 +314,12 @@ pub fn text_line0(b: &Bus3) -> usize {
 /// The SS text layer: 64x64 cells of (code, attribute) at 0x05040000,
 /// 8x8 4-bit tiles at 0x05048000 (two pixels per word's low byte, left
 /// pixel in the low nibble). Attribute bits 1-5 pick the palette
-/// (`TEXT_PAL`), bit 7 flips the cell left-right (the fight HUD's right
+/// (`text_pal`), bit 7 flips the cell left-right (the fight HUD's right
 /// half mirrors its left with it); bits 0 and 6 are not known.
 fn draw_text(b: &Bus3, f: &mut Frame) {
     let ss = &b.ssram;
     let line0 = text_line0(b);
+    let pal0 = text_pal(b);
     for sy in 0..f.h {
         let line = (sy as usize + line0) & 0x1FF;
         let row = line / 8;
@@ -334,7 +338,7 @@ fn draw_text(b: &Bus3, f: &mut Frame) {
             let byte = ss[0x8000 + code * 64 + y * 8 + (x / 2) * 2 + 1];
             let v = (byte >> (4 * (x % 2))) & 15;
             if v != 0 {
-                let pal = TEXT_PAL + (attr >> 1 & 0x1F);
+                let pal = pal0 + (attr >> 1 & 0x1F);
                 f.px[(sy * f.w + sx) as usize] = f.colour(pal * 16 + v as usize);
             }
         }

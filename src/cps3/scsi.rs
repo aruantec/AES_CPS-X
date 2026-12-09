@@ -1,5 +1,5 @@
 //! WD33C93 SCSI controller (the CPS-3's link to its CD-ROM drive), as
-//! far as the BIOS uses it. Register file behind an address register
+//! far as the BIOS and the games' disc checks use it. Register file behind an address register
 //! (written at +0) and a data port (+2); reading +0 gives the auxiliary
 //! status (bit 7 INT, bit 5 BSY, bit 4 CIP, bit 0 DBR).
 
@@ -13,6 +13,13 @@ mod reg {
     pub const COMMAND: usize = 0x18;
     pub const DATA: usize = 0x19;
 }
+
+/// The CD-ROM drive's SCSI ID: games select it at ID 1 (Red Earth's
+/// "NO CD-ROM DRIVE" check), the board's own controller sits at 7.
+pub const DRIVE_ID: u8 = 1;
+
+/// Blocks on the disc the drive reports (a full 74-minute CD).
+const DISC_BLOCKS: u32 = 333_000;
 
 #[derive(Clone, Debug)]
 pub struct Wd33c93 {
@@ -37,11 +44,13 @@ pub struct Wd33c93 {
     pub cmds: Vec<(Vec<u8>, u8, usize)>,
     /// Select-and-Transfer commands issued so far.
     pub selections: u32,
+    /// The disc's volume ID (the program flash's trailer, e.g. "CAP-WZD-5").
+    pub disc_id: Vec<u8>,
 }
 
 impl Default for Wd33c93 {
     fn default() -> Self {
-        Self { regs: [0; 0x20], data_in: Default::default(), sense: (0, 0), pending: None, addr: 0, int: false, log: Vec::new(), io: Vec::new(), cmds: Vec::new(), selections: 0 }
+        Self { regs: [0; 0x20], data_in: Default::default(), sense: (0, 0), pending: None, addr: 0, int: false, log: Vec::new(), io: Vec::new(), cmds: Vec::new(), selections: 0, disc_id: Vec::new() }
     }
 }
 
@@ -59,7 +68,11 @@ impl Wd33c93 {
             self.regs[reg::SCSI_STATUS] = st;
             self.int = true;
         }
-        (self.int as u8) << 7 | !self.data_in.is_empty() as u8
+        // Data-in comes first: the interrupt shows only once the host has
+        // read every byte. Raised together, Red Earth's driver took the
+        // interrupt after the first byte and ended the transfer there.
+        let data = !self.data_in.is_empty();
+        ((self.int && !data) as u8) << 7 | data as u8
     }
 
     pub fn write_addr(&mut self, v: u8) {
@@ -129,11 +142,11 @@ impl Wd33c93 {
 
     /// Select-and-Transfer: run the CDB in registers 3.. against the
     /// target in the destination-ID register. A CD-ROM drive answers at
-    /// ID 0 with an empty tray; other IDs time out.
+    /// `DRIVE_ID` with an empty tray; other IDs time out.
     fn select_and_transfer(&mut self) {
         self.selections += 1;
         let target = self.regs[reg::DEST_ID] & 7;
-        if target != 0 {
+        if target != DRIVE_ID {
             self.pending = Some((0x42, 0, Vec::new(), 4)); // selection timeout
             return;
         }
@@ -141,9 +154,28 @@ impl Wd33c93 {
         let alloc = cdb[4] as usize;
         let (status, data): (u8, Vec<u8>) = match cdb[0] {
             0x00 => {
-                // TEST UNIT READY: no disc.
-                self.sense = (0x02, 0x3A);
-                (0x02, Vec::new())
+                // TEST UNIT READY: a disc is in (Red Earth checks the
+                // drive when a game starts and stops on "not ready").
+                (0x00, Vec::new())
+            }
+            // START STOP UNIT: spin up / eject — accepted.
+            0x1B => (0x00, Vec::new()),
+            0x25 => {
+                // READ CAPACITY: last block, 2048-byte blocks.
+                let mut d = (DISC_BLOCKS - 1).to_be_bytes().to_vec();
+                d.extend_from_slice(&2048u32.to_be_bytes());
+                (0x00, d)
+            }
+            0x43 => {
+                // READ TOC: one data track at LBA 0, then the lead-out.
+                let alloc = usize::from(u16::from_be_bytes([cdb[7], cdb[8]]));
+                let mut d = vec![0x00, 0x12, 0x01, 0x01];
+                for (track, lba) in [(0x01u8, 0u32), (0xAA, DISC_BLOCKS)] {
+                    d.extend_from_slice(&[0x00, 0x14, track, 0x00]);
+                    d.extend_from_slice(&lba.to_be_bytes());
+                }
+                d.truncate(alloc);
+                (0x00, d)
             }
             0x03 => {
                 let mut d = vec![0u8; 18];
@@ -168,6 +200,15 @@ impl Wd33c93 {
                 d.truncate(alloc.max(5).min(36));
                 (0x00, d)
             }
+            0x28 => {
+                let lba = u32::from_be_bytes([cdb[2], cdb[3], cdb[4], cdb[5]]);
+                let n = usize::from(u16::from_be_bytes([cdb[7], cdb[8]]));
+                let mut d = Vec::with_capacity(n * 2048);
+                for b in 0..n as u32 {
+                    d.extend_from_slice(&self.block(lba + b));
+                }
+                (0x00, d)
+            }
             _ => {
                 self.sense = (0x05, 0x20); // illegal request
                 (0x02, Vec::new())
@@ -179,5 +220,71 @@ impl Wd33c93 {
         }
         // Select-and-transfer completed.
         self.pending = Some((0x16, status, data, 4));
+    }
+
+    /// One 2048-byte block of the synthetic disc: an ISO 9660 primary
+    /// volume descriptor at 16 naming `disc_id`, zeros elsewhere.
+    fn block(&self, lba: u32) -> Vec<u8> {
+        let mut d = vec![0u8; 2048];
+        if lba == 16 {
+            d[0] = 1;
+            d[1..6].copy_from_slice(b"CD001");
+            d[6] = 1;
+            d[8..72].fill(b' ');
+            let n = self.disc_id.len().min(32);
+            d[40..40 + n].copy_from_slice(&self.disc_id[..n]);
+        }
+        d
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run one Select-and-Transfer the way the games' driver does:
+    /// poll the auxiliary status, read data while DBR is set, stop at
+    /// the interrupt and read the status registers.
+    fn run(s: &mut Wd33c93, target: u8, cdb: &[u8]) -> (u8, u8, Vec<u8>) {
+        s.regs[reg::DEST_ID] = 0x60 | target;
+        s.regs[reg::CDB..reg::CDB + cdb.len()].copy_from_slice(cdb);
+        s.write_addr(reg::COMMAND as u8);
+        s.write_data(0x08);
+        let mut data = Vec::new();
+        for _ in 0..100_000 {
+            let aux = s.status();
+            if aux & 0x80 != 0 {
+                break;
+            }
+            if aux & 1 != 0 {
+                s.write_addr(reg::DATA as u8);
+                data.push(s.read_data());
+            }
+        }
+        s.write_addr(reg::TARGET_LUN as u8);
+        let target_status = s.read_data();
+        s.write_addr(reg::SCSI_STATUS as u8);
+        (s.read_data(), target_status, data)
+    }
+
+    /// Red Earth's game-start check: drive at ID 1, ready, then capacity,
+    /// TOC and the volume descriptor read back in full. The drive sat at
+    /// ID 0 ("NO CD-ROM DRIVE"), and the interrupt rose with the first
+    /// data byte so every transfer ended after one byte ("NO CD-ROM").
+    #[test]
+    fn games_find_a_ready_disc_at_id_1() {
+        let mut s = Wd33c93 { disc_id: b"CAP-WZD-5".to_vec(), ..Default::default() };
+        assert_eq!(run(&mut s, 0, &[0; 6]).0, 0x42, "no device at ID 0");
+        assert_eq!(run(&mut s, DRIVE_ID, &[0; 6]), (0x16, 0, vec![]), "test unit ready");
+        let (_, st, inq) = run(&mut s, DRIVE_ID, &[0x12, 0, 0, 0, 0x24, 0]);
+        assert_eq!((st, inq.len(), inq[0]), (0, 0x24, 0x05));
+        let (_, st, cap) = run(&mut s, DRIVE_ID, &[0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!((st, &cap[4..]), (0, &[0, 0, 8, 0][..]));
+        let (_, st, toc) = run(&mut s, DRIVE_ID, &[0x43, 0, 0, 0, 0, 0, 0, 0, 0x0C, 0]);
+        assert_eq!((st, toc.len(), toc[2], toc[6]), (0, 12, 1, 1));
+        let (_, st, pvd) = run(&mut s, DRIVE_ID, &[0x28, 0, 0, 0, 0, 0x10, 0, 0, 1, 0]);
+        assert_eq!((st, pvd.len()), (0, 2048));
+        assert_eq!(&pvd[1..6], b"CD001");
+        assert_eq!(&pvd[40..49], b"CAP-WZD-5");
     }
 }

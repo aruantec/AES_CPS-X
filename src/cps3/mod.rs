@@ -792,6 +792,14 @@ pub struct Cps3 {
     sound_on: bool,
 }
 
+/// The game disc's ID from the program flash's trailer at 0x067FFFE0
+/// ("CAP-WZD-5" for Red Earth) — the CD games check the disc's volume
+/// ID against it.
+fn disc_id(program: &[u8]) -> Vec<u8> {
+    let t = program.get(0x7F_FFE0..0x80_0000).unwrap_or(&[]);
+    t.iter().take_while(|b| b.is_ascii_graphic()).copied().collect()
+}
+
 impl Cps3 {
     pub fn new(roms: Cps3Roms) -> Self {
         let deciphered = cps3crypt::decrypt(&roms.program, 0x0600_0000, roms.key);
@@ -801,8 +809,9 @@ impl Cps3 {
             (deciphered, None)
         };
         let (gfx, simm_chips) = gfx_linear(&roms.data_simms);
+        let scsi = scsi::Wd33c93 { disc_id: disc_id(&program), ..Default::default() };
         let mut bus = Bus3 {
-            scsi: scsi::Wd33c93::default(),
+            scsi,
             eeprom: eeprom::CartEeprom::default(),
             flash: [Flash::Read; 2],
             gfx,
@@ -869,8 +878,8 @@ impl Cps3 {
         for c in self.bus.ssram[..0x4000].chunks_mut(4) {
             c.copy_from_slice(&[0, 0x20, 0, 0]);
         }
-        self.bus.scsi = scsi::Wd33c93::default();
-        self.bus.scsi.selections = 1;
+        let disc_id = std::mem::take(&mut self.bus.scsi.disc_id);
+        self.bus.scsi = scsi::Wd33c93 { disc_id, selections: 1, ..Default::default() };
         let vbr = 0x0600_0000;
         self.cpu.r = [0; 16];
         self.cpu.mach = 0;
@@ -1229,13 +1238,14 @@ mod tests {
             m.bus.ssram[0x8000 + 64 + 2 * i + 1] = 0x11;
         }
         let pal = |m: &mut Cps3, n: usize, c: u16| {
-            let i = ((video::TEXT_PAL + n) * 16 + 1) * 2;
+            let i = ((0x1FE0 + n) * 16 + 1) * 2;
             m.bus.palram[i..i + 2].copy_from_slice(&c.to_be_bytes());
         };
         pal(&mut m, 0, 0x001F);
         pal(&mut m, 1, 0x03E0);
         let mut px = vec![0; 512 * 256];
         m.bus.ssregs[0x20..0x22].copy_from_slice(&0xFFE8u16.to_be_bytes());
+        m.bus.ssregs[0x24..0x26].copy_from_slice(&0x00FFu16.to_be_bytes());
         assert_eq!(video::text_line0(&m.bus), 0);
         m.render(&mut px);
         assert_eq!(px[0], 0xFF0000);
@@ -1251,6 +1261,30 @@ mod tests {
         m.bus.ssram[32 * 64 * 4 + 3] = 0x82;
         m.render(&mut px);
         assert_eq!((px[0], px[7]), (0, 0x00FF00));
+    }
+
+    /// The text layer's palette bank is register 0x05050024 (× 512
+    /// colours): 3rd Strike sets 0xFF, JoJo's Venture 0xBF — a fixed
+    /// 0xFF bank drew JoJo's whole HUD (health bars, timer) black.
+    #[test]
+    fn text_layer_palette_follows_its_bank_register() {
+        let mut m = blank(vec![]);
+        m.bus.vregs[0x62..0x66].copy_from_slice(&[0x00, 0x6F, 0x01, 0xEF]);
+        m.bus.vregs[0x72..0x76].copy_from_slice(&[0x00, 0x15, 0x00, 0xF5]);
+        m.bus.vregs[0x6E..0x70].copy_from_slice(&[0x00, 0x40]);
+        m.bus.vregs[0x7E..0x80].copy_from_slice(&[0x00, 0x40]);
+        m.bus.ssram[0..4].copy_from_slice(&[0, 1, 0, 0]);
+        for i in 0..32 {
+            m.bus.ssram[0x8000 + 64 + 2 * i + 1] = 0x11;
+        }
+        m.bus.ssregs[0x20..0x22].copy_from_slice(&0xFFE8u16.to_be_bytes());
+        m.bus.ssregs[0x24..0x26].copy_from_slice(&0x00BFu16.to_be_bytes());
+        let i = (0xBF * 512 + 1) * 2;
+        m.bus.palram[i..i + 2].copy_from_slice(&0x001Fu16.to_be_bytes());
+        assert_eq!(video::text_pal(&m.bus), 0x17E0);
+        let mut px = vec![0; 512 * 256];
+        m.render(&mut px);
+        assert_eq!(px[0], 0xFF0000);
     }
 
     /// A voice retriggered by key off + on inside one frame restarts:
