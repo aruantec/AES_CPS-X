@@ -1,7 +1,7 @@
 //! CPS-3 video: the object list in sprite RAM (sprites and tilemap
 //! bands), drawn from character RAM, then the fixed "SS" text layer.
 //!
-//! Layout as read off the games' object RAM (see AGENTS.md):
+//! Layout as read off the games' object RAM:
 //! - Master list at 0x0, 16-byte entries until bits 28-31 = 8: word 0 =
 //!   position-register select (bits 28-30), sprite count (bits 16-24),
 //!   sub-list start (bits 4-14, × 0x100 bytes); word 1 = x (bits 16-25)
