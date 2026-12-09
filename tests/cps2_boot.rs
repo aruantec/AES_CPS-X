@@ -124,12 +124,15 @@ fn n19xx_even_family_at_8mib() {
 #[test]
 fn sfa_savestate_round_trips() {
     let Some(mut m) = boot("sfa", 900) else { return };
+    let shown = m.framebuffer().to_vec();
     let s = m.save_state();
     for _ in 0..60 {
         m.run_frame();
     }
     let after: Vec<u32> = m.framebuffer().to_vec();
     m.load_state(&s).unwrap();
+    // A load shows the frame that was on screen when the state was saved.
+    assert!(m.framebuffer() == &shown[..], "the saved frame is restored");
     for _ in 0..60 {
         m.run_frame();
     }

@@ -23,7 +23,9 @@ const FRAME_HZ: f64 = 59.637;
 pub const AUDIO_HZ: u32 = 48_000;
 
 const STATE_MAGIC: &[u8; 8] = b"ACPS1ST\0";
-const STATE_VERSION: u32 = 3;
+/// Version 4 appends the presented frame (a load shows exactly what
+/// was on screen); version 3 states still load and re-render instead.
+const STATE_VERSION: u32 = 4;
 /// QSound board sound CPU clock and its timer interrupt rate.
 const QS_Z80_HZ: u32 = 8_000_000;
 const QS_IRQ_HZ: u32 = 250;
@@ -864,6 +866,7 @@ sprites (x y code attr):");
         if self.qsound.is_none() && self.bus.eeprom_port.is_some() {
             self.bus.eeprom.save(&mut w);
         }
+        w.u32s(&self.frame);
         w.buf
     }
 
@@ -875,7 +878,8 @@ sprites (x y code attr):");
             return Err("not a CPS-1 savestate".into());
         }
         let mut r = aruan_snap::Reader::new(&data[STATE_MAGIC.len()..]);
-        if r.u32()? != STATE_VERSION {
+        let version = r.u32()?;
+        if !(3..=STATE_VERSION).contains(&version) {
             return Err("savestate from an incompatible version".into());
         }
         if r.u32()? != crc32fast::hash(&self.bus.program) {
@@ -917,13 +921,20 @@ sprites (x y code attr):");
         self.oki_frac = r.f64()?;
         self.out_frac = r.f64()?;
         self.last_oki = r.i32()?;
-        if self.qsound.is_none() && self.bus.eeprom_port.is_some() && r.remaining() > 0 {
+        if self.qsound.is_none() && self.bus.eeprom_port.is_some() && (version >= 4 || r.remaining() > 0) {
             self.bus.eeprom.load(&mut r)?;
         }
         self.audio.clear();
-        // Redraw from the restored VRAM so the frame matches the state
-        // before the next vblank.
-        self.bus.video.render(&self.bus.vram, &self.gfx, &mut self.frame);
+        if version >= 4 {
+            let frame = r.u32s()?;
+            if frame.len() != self.frame.len() {
+                return Err("savestate size mismatch".into());
+            }
+            self.frame = frame;
+        } else {
+            // Older states carry no picture: redraw from the restored VRAM.
+            self.bus.video.render(&self.bus.vram, &self.gfx, &mut self.frame);
+        }
         Ok(())
     }
 

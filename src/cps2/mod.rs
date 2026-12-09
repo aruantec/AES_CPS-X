@@ -34,7 +34,9 @@ const QS_Z80_HZ: u32 = 8_000_000;
 const QS_IRQ_HZ: u32 = 250;
 
 const STATE_MAGIC: &[u8; 8] = b"ACPS2ST\0";
-const STATE_VERSION: u32 = 2;
+/// Version 3 appends the presented frame (a load shows exactly what
+/// was on screen); older states re-render instead.
+const STATE_VERSION: u32 = 3;
 
 /// An access outside the mapped space: first PC, count.
 #[derive(Clone, Copy, Debug, Default)]
@@ -438,6 +440,7 @@ impl Cps2 {
         }
         w.u16s(&self.bus.raster_reload);
         w.u8(self.bus.irq_pending);
+        w.u32s(&self.frame);
         w.buf
     }
 
@@ -495,7 +498,16 @@ impl Cps2 {
         }
         self.audio.clear();
         self.latch_objects();
-        self.bus.video.render(&self.bus.vram, &self.gfx, &mut self.frame);
+        if version >= 3 {
+            let frame = r.u32s()?;
+            if frame.len() != self.frame.len() {
+                return Err("savestate size mismatch".into());
+            }
+            self.frame = frame;
+        } else {
+            // Older states carry no picture: redraw from the restored VRAM.
+            self.bus.video.render(&self.bus.vram, &self.gfx, &mut self.frame);
+        }
         Ok(())
     }
 

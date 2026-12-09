@@ -102,6 +102,7 @@ fn savestate_round_trip_is_deterministic() {
         m.run_frame();
     }
     m.take_audio();
+    let shown = m.framebuffer().to_vec();
     let state = m.save_state();
     let run = |m: &mut Cps1| {
         let mut frames = Vec::new();
@@ -117,6 +118,8 @@ fn savestate_round_trip_is_deterministic() {
     };
     let (f1, a1) = run(&mut m);
     m.load_state(&state).expect("state loads");
+    // A load shows the frame that was on screen when the state was saved.
+    assert!(m.framebuffer() == &shown[..], "the saved frame is restored");
     let (f2, a2) = run(&mut m);
     assert!(f1 == f2, "frames diverge after load");
     assert!(a1 == a2, "audio diverges after load");
@@ -415,6 +418,7 @@ fn qsound_savestate_round_trip() {
         m.run_frame();
     }
     m.take_audio();
+    let shown = m.framebuffer().to_vec();
     let state = m.save_state();
     let run = |m: &mut Cps1| {
         let mut audio = Vec::new();
@@ -426,6 +430,7 @@ fn qsound_savestate_round_trip() {
     };
     let first = run(&mut m);
     m.load_state(&state).unwrap();
+    assert!(m.framebuffer() == &shown[..], "the saved frame is restored");
     m.take_audio();
     let second = run(&mut m);
     assert!(first.0 == second.0, "frames differ after reload");

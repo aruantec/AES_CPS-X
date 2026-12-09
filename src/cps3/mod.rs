@@ -24,7 +24,9 @@ const CYCLES_PER_FRAME: u32 = (25_000_000.0 / FRAME_HZ) as u32;
 const STATE_MAGIC: &[u8] = b"AruanCPS3";
 /// About how long the BIOS checks take before the game starts.
 const BOOT_FRAMES: f32 = 830.0;
-const STATE_VERSION: u32 = 1;
+/// Version 2 appends the presented frame (a load shows exactly what
+/// was on screen); version 1 states still load and re-render instead.
+const STATE_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Access {
@@ -955,6 +957,11 @@ impl Cps3 {
             // The BIOS's hardware checks: nothing worth drawing.
             return;
         }
+        self.redraw();
+    }
+
+    /// Render the current video state into the published frame.
+    fn redraw(&mut self) {
         let (w, h) = video::render(&self.bus, &mut self.scratch);
         self.frame.fill(0);
         for y in 0..h.min(HEIGHT) {
@@ -1059,6 +1066,7 @@ impl Cps3 {
         w.u64(self.frames);
         w.bool(self.booted);
         self.snd.save(&mut w);
+        w.u32s(&self.frame);
         w.buf
     }
 
@@ -1070,7 +1078,8 @@ impl Cps3 {
         }
         let mut r = aruan_snap::Reader::new(&data[STATE_MAGIC.len()..]);
         let e = |e: String| e;
-        if r.u32().map_err(e)? != STATE_VERSION {
+        let version = r.u32().map_err(e)?;
+        if !(1..=STATE_VERSION).contains(&version) {
             return Err("unsupported CPS-3 savestate version".into());
         }
         if r.u32().map_err(e)? != crc32fast::hash(&self.bus.program[..self.bus.program.len().min(0x10000)]) {
@@ -1089,6 +1098,16 @@ impl Cps3 {
         self.frames = r.u64().map_err(e)?;
         self.booted = r.bool().map_err(e)?;
         self.snd.load(&mut r).map_err(e)?;
+        if version >= 2 {
+            let frame = r.u32s().map_err(e)?;
+            if frame.len() != self.frame.len() {
+                return Err("savestate size mismatch".into());
+            }
+            self.frame = frame;
+        } else {
+            // Version 1 carries no picture: redraw from the restored RAM.
+            self.redraw();
+        }
         Ok(())
     }
 
@@ -1128,6 +1147,22 @@ mod tests {
             key: Key { k1: 0, k2: 0 },
             log: Vec::new(),
         })
+    }
+
+    /// A savestate carries the picture on screen when it was taken: a
+    /// load shows that frame (version 1 states had none, and a load
+    /// kept whatever was drawn last).
+    #[test]
+    fn savestate_restores_the_saved_frame() {
+        let mut m = blank(vec![]);
+        for (i, p) in m.frame.iter_mut().enumerate() {
+            *p = i as u32 * 7;
+        }
+        let shown = m.frame.clone();
+        let state = m.save_state();
+        m.frame.fill(0x00FF_00FF);
+        m.load_state(&state).unwrap();
+        assert!(m.frame == shown);
     }
 
     /// Each 4 MiB quarter of a data SIMM is a chip pair as big-endian
