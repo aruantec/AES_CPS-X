@@ -575,6 +575,11 @@ impl M68000 {
                 self.flags_logic(v, 1);
                 if mode != 0 {
                     self.cycles += 2;
+                    if !bus.tas_writes_back() {
+                        // The write cycle runs but is not completed.
+                        self.cycles += 4;
+                        return Ok(());
+                    }
                 }
                 self.wr_ea(bus, ea, 1, v | 0x80)
             }

@@ -397,3 +397,73 @@ fn throughput() {
         cyc as f64 / s / 1e6
     );
 }
+
+/// A bus that records `access_at` offsets and can refuse TAS write-back.
+struct HookBus {
+    inner: TBus,
+    at: Vec<u32>,
+    tas_wb: bool,
+}
+
+impl Bus for HookBus {
+    fn read8(&mut self, addr: u32) -> u8 {
+        self.inner.read8(addr)
+    }
+    fn read16(&mut self, addr: u32) -> u16 {
+        self.inner.read16(addr)
+    }
+    fn write8(&mut self, addr: u32, val: u8) {
+        self.inner.write8(addr, val)
+    }
+    fn write16(&mut self, addr: u32, val: u16) {
+        self.inner.write16(addr, val)
+    }
+    fn access_at(&mut self, cycles: u32) {
+        self.at.push(cycles);
+    }
+    fn tas_writes_back(&mut self) -> bool {
+        self.tas_wb
+    }
+}
+
+#[test]
+fn access_at_reports_the_offset_of_each_data_access() {
+    let mut b = HookBus { inner: TBus::new(), at: Vec::new(), tas_wb: true };
+    // MOVE.W (A0),(A1): opcode fetch, read, write.
+    b.inner.code(0x400, &[0x3290]);
+    b.inner.w16(0x2000, 0xBEEF);
+    let mut c = cpu();
+    c.a[0] = 0x2000;
+    c.a[1] = 0x2100;
+    let cyc = c.step(&mut b);
+    assert_eq!(cyc, 12);
+    assert_eq!(b.at, vec![4, 8], "read after the opcode word, write after the read");
+    assert_eq!(b.inner.r16(0x2100), 0xBEEF);
+    // Fetches alone report nothing.
+    b.at.clear();
+    b.inner.code(0x402, &[0x4E71]); // NOP
+    c.step(&mut b);
+    assert!(b.at.is_empty());
+}
+
+#[test]
+fn tas_without_write_back_sets_flags_and_keeps_memory() {
+    for wb in [true, false] {
+        let mut b = HookBus { inner: TBus::new(), at: Vec::new(), tas_wb: wb };
+        b.inner.code(0x400, &[0x4AD0]); // TAS (A0)
+        b.inner.mem[0x2000] = 0x00;
+        let mut c = cpu();
+        c.a[0] = 0x2000;
+        let cyc = c.step(&mut b);
+        assert_eq!(cyc, 14, "same timing either way");
+        assert_ne!(c.sr & ZF, 0, "Z from the value read");
+        assert_eq!(b.inner.mem[0x2000], if wb { 0x80 } else { 0x00 });
+    }
+    // A data register operand is always written.
+    let mut b = HookBus { inner: TBus::new(), at: Vec::new(), tas_wb: false };
+    b.inner.code(0x400, &[0x4AC0]); // TAS D0
+    let mut c = cpu();
+    c.d[0] = 0x12;
+    c.step(&mut b);
+    assert_eq!(c.d[0], 0x92);
+}

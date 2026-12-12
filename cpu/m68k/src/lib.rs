@@ -50,6 +50,22 @@ pub trait Bus {
     }
     /// RESET instruction asserted the external reset line.
     fn reset_devices(&mut self) {}
+    /// Called right before each data access (operand reads and writes,
+    /// not instruction fetches) with the cycles the current `step` has
+    /// used so far, so a bus can place the access in time (video
+    /// counters, mid-line register writes). Default: nothing.
+    #[inline]
+    fn access_at(&mut self, cycles: u32) {
+        let _ = cycles;
+    }
+    /// Whether the write cycle of TAS to memory takes effect. Boards
+    /// whose bus arbiter does not support the read-modify-write cycle
+    /// (the Sega Mega Drive) return false: flags are set from the read,
+    /// the memory keeps its value.
+    #[inline]
+    fn tas_writes_back(&mut self) -> bool {
+        true
+    }
 }
 
 pub(crate) const AMASK: u32 = 0x00FF_FFFF;
@@ -310,6 +326,7 @@ impl M68000 {
 
     #[inline]
     pub(crate) fn rd8<B: Bus>(&mut self, bus: &mut B, addr: u32) -> u32 {
+        bus.access_at(self.cycles);
         self.cycles += 4;
         bus.read8(addr & AMASK) as u32
     }
@@ -319,6 +336,7 @@ impl M68000 {
         if addr & 1 != 0 {
             return Err(self.ae(addr, true, prog));
         }
+        bus.access_at(self.cycles);
         self.cycles += 4;
         // PC-relative operands are program space (`Bus::fetch16`).
         Ok(if prog { bus.fetch16(addr & AMASK) } else { bus.read16(addr & AMASK) } as u32)
@@ -329,6 +347,7 @@ impl M68000 {
         if addr & 1 != 0 {
             return Err(self.ae(addr, true, prog));
         }
+        bus.access_at(self.cycles);
         self.cycles += 8;
         let (a, b) = (addr & AMASK, addr.wrapping_add(2) & AMASK);
         let (hi, lo) = if prog { (bus.fetch16(a), bus.fetch16(b)) } else { (bus.read16(a), bus.read16(b)) };
@@ -339,6 +358,7 @@ impl M68000 {
     pub(crate) fn rd<B: Bus>(&mut self, bus: &mut B, addr: u32, sz: u32, prog: bool) -> R<u32> {
         match sz {
             1 if prog => {
+                bus.access_at(self.cycles);
                 self.cycles += 4;
                 let w = bus.fetch16(addr & AMASK & !1);
                 Ok(if addr & 1 == 0 { w >> 8 } else { w & 0xFF } as u32)
@@ -351,6 +371,7 @@ impl M68000 {
 
     #[inline]
     pub(crate) fn wr8<B: Bus>(&mut self, bus: &mut B, addr: u32, v: u32) {
+        bus.access_at(self.cycles);
         self.cycles += 4;
         bus.write8(addr & AMASK, v as u8);
     }
@@ -360,6 +381,7 @@ impl M68000 {
         if addr & 1 != 0 {
             return Err(self.ae(addr, false, false));
         }
+        bus.access_at(self.cycles);
         self.cycles += 4;
         bus.write16(addr & AMASK, v as u16);
         Ok(())
@@ -370,6 +392,7 @@ impl M68000 {
         if addr & 1 != 0 {
             return Err(self.ae(addr, false, false));
         }
+        bus.access_at(self.cycles);
         self.cycles += 8;
         bus.write16(addr & AMASK, (v >> 16) as u16);
         bus.write16(addr.wrapping_add(2) & AMASK, v as u16);
@@ -383,6 +406,7 @@ impl M68000 {
         if addr & 1 != 0 {
             return Err(self.ae(addr, false, false));
         }
+        bus.access_at(self.cycles);
         self.cycles += 8;
         bus.write16(addr.wrapping_add(2) & AMASK, v as u16);
         bus.write16(addr & AMASK, (v >> 16) as u16);
