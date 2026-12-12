@@ -118,3 +118,18 @@ fn interrupt_pushes_and_rte_returns() {
     assert_eq!(c.pc, 0x100);
     assert_eq!((c.sr >> 4) & 0xF, 0);
 }
+
+/// A PC-relative load in a delay slot counts from the branch
+/// destination (the PC has changed when the slot runs). After Burner's
+/// 32X code loads its palette-update masks this way.
+#[test]
+fn delay_slot_pc_relative_uses_the_destination() {
+    // 0x100 BRA +6 (-> 0x110); slot MOV.W @(2,PC),R1 reads 0x110+4+4 = 0x118.
+    let (mut c, mut ram) = cpu(&[0xA006, 0x9102]);
+    ram.write16(0x108, 0x1111); // what the slot's own address would give
+    ram.write16(0x118, 0x0A00);
+    ram.write16(0x110, 0x0009);
+    run(&mut c, &mut ram, 1);
+    assert_eq!(c.pc, 0x110);
+    assert_eq!(c.r[1], 0x0A00);
+}

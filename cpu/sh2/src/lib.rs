@@ -4,6 +4,8 @@
 
 use aruan_snap::{Reader, Result, Writer};
 
+pub mod soc;
+
 /// What the CPU sees. Accesses are naturally aligned by the core.
 pub trait Bus {
     fn read8(&mut self, addr: u32) -> u8;
@@ -126,12 +128,14 @@ impl Sh2 {
     }
 
     /// Run the delay-slot instruction of a branch at `branch_pc`, then
-    /// jump to `target`.
+    /// jump to `target`. The PC has already changed when the slot runs
+    /// (the manual's Delay_Slot operation): PC-relative operands of a
+    /// slot instruction count from the branch destination.
     fn delay(&mut self, bus: &mut impl Bus, branch_pc: u32, target: u32) -> u32 {
         let slot = branch_pc.wrapping_add(2);
         let op = bus.fetch16(slot);
         self.pc = slot.wrapping_add(2);
-        let c = self.exec(bus, op, slot, true);
+        let c = self.exec(bus, op, target, true);
         self.pc = target;
         c + 1
     }
